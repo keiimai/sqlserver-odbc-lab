@@ -1,0 +1,39 @@
+# 仮想の SQL Server（R と Python の解析環境が共通で使う）。
+# 解析環境とは、外部ネットワーク sqlserver-odbc-lab でつながる（先に docker network create する）。
+name: sqlserver-odbc-lab-db
+
+services:
+  sqlserver:
+    # SQL Server はこのラボで作る（イメージが無ければ Dockerfile から作り、取りには行かない。渡すものは .dockerignore で絞る）
+    image: sqlserver-odbc-lab-sqlserver:local
+    build:
+      context: "."  # 引用符で囲む（R の yaml は、囲まない . を数として読む）
+    pull_policy: never
+    platform: linux/amd64
+    environment:
+      # 起こすとき（tools/lab.* の db-start）に、同意とパスワードを確かめる。止めるだけなら要らない
+      ACCEPT_EULA: ${LAB_ACCEPT_EULA:-}
+      MSSQL_SA_PASSWORD: ${LAB_SQL_PASSWORD:-}
+    ports:
+      # 公開先は既定で 127.0.0.1（検査・実行のコンテナの中では 0.0.0.0 にして、外の Mac へ中継する。../runner/compose.runner.yaml）
+      - "${LAB_PUBLISH_ADDRESS:-127.0.0.1}:${LAB_SQL_PORT:-11434}:1433"
+    volumes:
+      - ./sql:/lab/sql:ro
+    networks:
+      lab:
+        aliases: [sqlserver]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          SQLCMDPASSWORD="$$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd
+          -S localhost -U sa -C -l 3 -b -Q 'SELECT 1' >/dev/null
+      interval: 5s
+      timeout: 8s
+      retries: 30
+      start_period: 20s
+
+networks:
+  lab:
+    name: sqlserver-odbc-lab
+    external: true

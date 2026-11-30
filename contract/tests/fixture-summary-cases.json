@@ -1,0 +1,21 @@
+{
+  "cases": [
+    {"name":"sorted", "rows":[{"category":"beta","score":"8"},{"category":"alpha","score":"3"},{"category":"alpha","score":"4"}], "expected":[["alpha",2,7],["beta",1,8]]},
+    {"name":"signed", "rows":[{"category":"x","score":" -2 "},{"category":"x","score":"+3"}], "expected":[["x",2,1]]},
+    {"name":"empty", "rows":[], "expected":[]},
+    {"name":"numeric-integer", "rows":[{"category":"x","score":3.0}], "expected":[["x",1,3]]},
+    {"name":"intermediate-large", "rows":[{"category":"x","score":"2147483647"},{"category":"x","score":"1"},{"category":"x","score":"-1"}], "expected":[["x",3,2147483647]]},
+    {"name":"missing-column", "rows":[{"category":"x"}], "error":true},
+    {"name":"missing-score", "rows":[{"category":"x","score":null}], "error":true},
+    {"name":"empty-category", "rows":[{"category":"","score":"1"}], "error":true},
+    {"name":"missing-category", "rows":[{"category":null,"score":"1"}], "error":true},
+    {"name":"non-text-category", "rows":[{"category":4,"score":"1"}], "error":true},
+    {"name":"empty-score", "rows":[{"category":"x","score":" "}], "error":true},
+    {"name":"fraction", "rows":[{"category":"x","score":"1.5"}], "error":true},
+    {"name":"numeric-fraction", "rows":[{"category":"x","score":1.5}], "error":true},
+    {"name":"boolean-score", "rows":[{"category":"x","score":true}], "error":true},
+    {"name":"not-number", "rows":[{"category":"x","score":"abc"}], "error":true},
+    {"name":"score-out-of-range", "rows":[{"category":"x","score":"2147483648"}], "error":true},
+    {"name":"total-out-of-range", "rows":[{"category":"x","score":"2147483647"},{"category":"x","score":"1"}], "error":true}
+  ]
+}

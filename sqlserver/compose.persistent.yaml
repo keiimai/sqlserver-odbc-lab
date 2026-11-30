@@ -1,0 +1,8 @@
+# LAB_SQL_STORAGE=persistent のときに重ねる。データを名前付きボリュームに残す（down では消えない）。
+services:
+  sqlserver:
+    volumes:
+      - sqlserver-lab-data:/var/opt/mssql
+
+volumes:
+  sqlserver-lab-data:

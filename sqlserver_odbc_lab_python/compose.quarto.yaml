@@ -1,0 +1,12 @@
+# --- Quarto 一式を差し込む（../README.md「Quarto 一式」）---
+services:
+  jupyter:
+    environment:
+      PATH: /opt/lab-quarto/bin:/opt/lab-odbc/bin:${LAB_IMAGE_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
+    volumes:
+      - type: bind
+        source: ${LAB_QUARTO_MOUNT:?tools/lab.py が決める}
+        target: /opt/lab-quarto
+        read_only: true
+        bind:
+          create_host_path: false

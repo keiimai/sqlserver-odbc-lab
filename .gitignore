@@ -1,0 +1,30 @@
+# --- ラボ全体で Git に入れないもの（sqlserver_odbc_lab_r/・sqlserver_odbc_lab_python/ の中は、それぞれの .gitignore が決める）（README.md）---
+
+# --- 届いたイメージと送り手の記録（README.md「受け取るイメージ」・「送り手の記録」）---
+/images/
+/image-records/
+
+# --- 旧版でルートに作った SQL 検査の結果（README.md「結果の確認」）---
+/outputs/
+
+# --- 旧版でルートの mounts/ に作った差し込み一式（README.md「差し込むもの」）---
+# ドライバー一式（Microsoft のドライバーを含む）
+mounts/odbc-driver/
+# Quarto 一式
+mounts/quarto/
+
+# --- 作業用の一時フォルダと、手元の秘密・キャッシュ ---
+_tmp/
+.env
+*.env
+.env.*
+__pycache__/
+.ruff_cache/
+.pytest_cache/
+.DS_Store
+
+# --- 手元のエディターの設定（ラボの根の .vscode/。人ごとに違うので追わない。R のプロジェクトの .vscode/settings.json は骨格のもので、追い続ける）---
+/.vscode/
+
+# --- 説明のページの元のファイル（Artifact）---
+artifact/

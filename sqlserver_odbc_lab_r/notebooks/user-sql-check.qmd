@@ -1,0 +1,121 @@
+---
+title: "利用者の SQL を検査する（R）"
+---
+
+このレポートは、使い捨ての SQL Server で登録用 SQL の成否を確認し、R の解析環境から ODBC で切り出し用 SQL を実行した記録です。切り出し用ファイルごとの成否と取得行数を記録します。
+
+::: {.callout-note}
+## このレポートの読み方
+
+- 各節で、何を確かめるかと PASS になる条件を説明します。
+- **PASS** は実行できたこと、**FAIL** はエラーが出たことです。登録が失敗した場合、切り出しは **SKIP** と記録します。
+- FAIL があれば描画を止め、判定表を `outputs/repro/<実行 ID>/partial/` に残します。
+- コードは「コードを表示」を押すと開きます。実行 ID は題名の下にあります。
+:::
+
+| 段 | すること | PASS になる条件 | 結果を書くファイル |
+|---|---|---|---|
+| `register` | 登録用 SQL の実行結果を確認する | `sqlcmd` が正常に終了する | `notebook-checks.csv` |
+| `extract` | 切り出し用 SQL をファイル名順に ODBC で実行する | すべてのファイルの結果を読み取れる | `extract-checks.csv` |
+
+# 準備
+
+登録用 SQL と切り出し用 SQL を、この実行の入力として記録します。
+
+```{r}
+#| label: setup
+root <- normalizePath(Sys.getenv("REPRO_ROOT", if (file.exists("R/repro.R")) "." else ".."))
+knitr::opts_knit$set(root.dir = root)
+for (path in list.files(file.path(root, "R"), pattern = "[.][Rr]$", full.names = TRUE)) {
+  source(path)
+}
+status <- Sys.getenv("LAB_USER_SQL_STATUS")
+input_dir <- Sys.getenv("LAB_USER_SQL_INPUTS")
+if (!status %in% c("PASS", "FAIL") || !nzchar(input_dir)) {
+  stop("ラボのルートで ./lab sql-check r を実行してください。", call. = FALSE)
+}
+# --- フォルダ内の SQL をファイル名順に読む（README.md）---
+sql_files <- function(folder) {
+  files <- list.files(file.path(root, input_dir, folder), pattern = "[.]sql$",
+                      ignore.case = TRUE, full.names = TRUE)
+  sort(files, method = "radix")
+}
+register_files <- sql_files("register")
+extract_files <- sql_files("extract")
+cfg <- list(seed = 42L, experiment_name = "user_sql_check", data = list(mode = "synthetic"),
+            repro = list(enabled = TRUE))
+repro_set_seed(cfg$seed)
+```
+
+```{r}
+#| label: begin
+state <- repro_run(cfg, inputs = c(register_files, extract_files, "notebooks/user-sql-check.qmd"))
+flow <- odbc_notebook_flow(state, c("register", "extract"))
+```
+
+# 登録用 SQL の結果を確かめる（register）
+
+使い捨ての SQL Server で `sqlcmd` が登録用 SQL をファイル名順に実行します。この段は、`sqlcmd` が正常に終了すれば PASS です。
+
+```{r}
+#| label: register
+odbc_notebook_step(flow, "register", function() {
+  detail <- if (status == "FAIL") {
+    "登録用 SQL の実行に失敗しました。"
+  } else {
+    paste0("files=", length(register_files))
+  }
+  list(status = status, detail = detail)
+})
+```
+
+# データを取り出す（extract）
+
+切り出し用 SQL は、結果を返す SELECT 1文か確かめてから、抽出専用ユーザーで ODBC を通して実行します。結果を読み取れれば PASS とし、0行の場合もその行数を記録します。エラーが出たファイルがあっても、残りのファイルを確認します。
+
+```{r}
+#| label: extract
+# --- 切り出し用 SQL 1本の成否と取得行数を記録する（README.md）---
+check_extract <- function(file) {
+  rejected <- file.path(dirname(dirname(file)), "rejected", basename(file))
+  if (file.exists(rejected)) {
+    return(data.frame(file = basename(file), status = "FAIL", rows = NA_integer_,
+                      detail = readLines(rejected, n = 1L, warn = FALSE, encoding = "UTF-8")))
+  }
+  tryCatch({
+    sql <- paste(readLines(file, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+    sql <- sub("^\ufeff", "", sql)
+    result <- odbc_stage_extract(sql, params = list(), batch_size = 1000L)
+    data.frame(file = basename(file), status = result$status,
+               rows = nrow(result$value), detail = "")
+  }, error = function(e) {
+    data.frame(file = basename(file), status = "FAIL", rows = NA_integer_,
+               detail = odbc_stage_error("extract", conditionMessage(e)))
+  })
+}
+extraction <- odbc_notebook_step(flow, "extract", function() {
+  table <- do.call(rbind, lapply(extract_files, check_extract))
+  odbc_notebook_table(flow, "extract-checks.csv", table)
+  failed <- sum(table$status == "FAIL")
+  list(status = if (failed) "FAIL" else "PASS",
+       detail = paste0("files=", nrow(table), ", failed=", failed), value = table)
+})
+if (!is.null(extraction)) knitr::kable(extraction, row.names = FALSE)
+```
+
+# 結果をまとめる
+
+段ごとの判定を `notebook-checks.csv` に書き、結果の一覧に `notebook:user-sql-check` として1行追加します。
+
+```{r}
+#| label: finish
+result <- odbc_notebook_result(state, "user-sql-check", flow)
+state <- result$state
+if (nzchar(result$reason)) {
+  repro_fail(state, result$reason)
+  stop(result$reason, call. = FALSE)
+}
+repro_finish(state)
+knitr::kable(odbc_check_row(names(flow$checks), unname(flow$checks), unname(flow$details)),
+             row.names = FALSE)
+```

@@ -1,0 +1,8 @@
+{
+  "cases": [
+    {"name": "valid", "rows": [[1,"alpha",3],[2,"beta",8],[3,"alpha",4]], "failures": []},
+    {"name": "missing_duplicate_range", "rows": [[1,"alpha",3],[1,null,9],[3,"alpha",4]], "failures": ["fixture_id:unique","category:required","score:max"]},
+    {"name": "wrong_type", "rows": [[1,"alpha","3"],[2,"beta","8"],[3,"alpha","4"]], "failures": ["score:type","score:min","score:max"]},
+    {"name": "empty", "rows": [], "failures": [":min_rows"]}
+  ]
+}

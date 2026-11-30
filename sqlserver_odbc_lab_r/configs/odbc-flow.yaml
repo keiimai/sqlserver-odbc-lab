@@ -1,0 +1,16 @@
+# --- ノートブックの確認に使う設定 ---
+seed: 42
+experiment_name: odbc_flow
+data:
+  mode: synthetic
+repro:
+  enabled: true
+extract:
+  query: ../contract/extract-fixture-filtered.sql
+  params: [0]
+  batch_size: 1000
+  validation: ../contract/fixture-validation.json
+  metadata_sql: ../contract/describe-fixture.sql
+  metadata_params: "@minimum int"
+chunk:
+  batch_size: 2

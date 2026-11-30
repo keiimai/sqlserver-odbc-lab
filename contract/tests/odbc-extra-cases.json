@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {"input": "", "auth": "password", "keys": ""},
+    {"input": "Trusted_Connection=yes", "auth": "trusted", "keys": "Trusted_Connection"},
+    {"input": "Trusted_Connection=no", "auth": "password", "keys": "Trusted_Connection"},
+    {"input": "Trusted_Connection=yesplease", "auth": "password", "keys": "Trusted_Connection"},
+    {"input": "  trusted_CONNECTION = YES ; ; ApplicationIntent=ReadOnly; ", "auth": "trusted", "keys": "trusted_CONNECTION,ApplicationIntent"},
+    {"input": "ApplicationIntent=ReadOnly;Trusted_Connection=yes", "auth": "trusted", "keys": "ApplicationIntent,Trusted_Connection"},
+    {"input": "Trusted_Connection=yes;Trusted_Connection=no", "error": "LAB_ODBC_EXTRA に同じキーが 2 回あります（Trusted_Connection）。"},
+    {"input": "Trusted_Connection=no;Trusted_Connection=yes", "error": "LAB_ODBC_EXTRA に同じキーが 2 回あります（Trusted_Connection）。"},
+    {"input": "Trusted_Connection=yes; trusted_connection =no", "error": "LAB_ODBC_EXTRA に同じキーが 2 回あります（trusted_connection）。"},
+    {"input": "ApplicationIntent=ReadOnly; APPLICATIONINTENT =ReadWrite", "error": "LAB_ODBC_EXTRA に同じキーが 2 回あります（APPLICATIONINTENT）。"},
+    {"input": "novalue", "error": "LAB_ODBC_EXTRA は「キー=値;キー=値」の形にしてください。"}
+  ]
+}

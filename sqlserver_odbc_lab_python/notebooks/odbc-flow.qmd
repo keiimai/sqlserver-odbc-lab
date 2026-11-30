@@ -1,0 +1,389 @@
+---
+title: "SQL Server から ODBC で取り出して確かめる（Python）"
+jupyter: python3
+---
+
+このレポートは、Python の解析環境から SQL Server に ODBC で繋ぎ、ラボの自作データ（`../sqlserver/sql/setup-fixture.sql` の 2 つの表）を取り出して、型・中身・集計が約束事（`../contract/`）のとおりかを、はじめから終わりまで 1 回で確かめた記録です。R のプロジェクトにも、同じ段を同じ順に確かめるノートブック（`notebooks/odbc-flow.qmd`）があり、書き出す CSV も同じ形です。
+
+::: {.callout-note}
+## このレポートの読み方
+
+- 節ごとに「何をするか」「表の見方」「PASS になる条件」を、表の上に書いてあります。説明を読んでから表を見てください。
+- **PASS** は期待どおりだったこと、**FAIL** は期待と違ったか、途中で止まったことです。前の段が FAIL なら、後ろの段は走らせず **SKIP** と記録します。補足には「connection で停止」のように、止まった段の名前が入ります。
+- 段のどれかが FAIL なら、最後の節で記録を「失敗」として閉じ、描画を止めます（HTML はできません）。**この HTML が開けているなら、すべての段が PASS だったということです。**
+- コードは折りたたんであります。見るときは「コードを表示」を押します。
+- 実行 ID は、題名の下に出ています。下の表のファイルは、どれも `outputs/tables/<実行 ID>/` にあります。
+:::
+
+| 段 | すること | PASS になる条件 | 結果を書くファイル |
+|---|---|---|---|
+| `connection` | SQL Server に繋ぎ、`SELECT 1` を流す | 1 が 1 行だけ返る | `notebook-checks.csv` |
+| `types` | 型の見本の表（`dbo.type_fixture`）を取り出し、Python の型と値を見る | すべての項目が PASS | `types-checks.csv` |
+| `describe` | 取り出す SQL の結果の列と型を、SQL Server と Python の両方から調べる | 両方の列の名前と順が合う | `schema.csv` |
+| `extract` | 約束事の SQL を条件付きで流し、すべての行をメモリに読む | 止まらずに読める | `notebook-checks.csv`（行数） |
+| `validation` | 読んだ表を、検証の条件（列・型・欠損・重複・範囲・行数）で調べる | すべての検査が PASS | `validation-checks.csv` |
+| `summary` | category ごとの件数と score の合計を出し、期待値と比べる | 期待値と同じ | `summary.csv` |
+| `chunk` | 同じ SQL を少しずつ分けて読み、読みながら集計する | 行数が `extract` と同じ | `chunk-summary.csv` |
+
+最後に、段ごとの判定を `notebook-checks.csv` に書き、結果の一覧（`outputs/tables/lab-results.csv`）に `notebook:odbc-flow` の 1 行を足します。書いたファイルは、記録（`outputs/repro/<実行 ID>/`）にも SHA-256 とともに載ります。
+
+# 準備
+
+設定ファイル `configs/odbc-flow.yaml` を読み、乱数の種を決めてから、記録を始めます。記録を始めると実行 ID が決まり、ここから下で書くファイルはすべて、この実行 ID のフォルダに入ります。
+
+```{python}
+#| label: setup
+import os
+from decimal import Decimal
+
+from IPython.display import Markdown, display
+
+import repro
+from fixture import FIXTURE_SUMMARY_COLUMNS, fixture_expected
+from odbc import odbc_settings
+from odbc_output import CHECK_COLUMNS, odbc_check_row
+from odbc_schema import ODBC_SCHEMA_COLUMNS
+from odbc_stages import (
+    odbc_stage_chunk,
+    odbc_stage_connection,
+    odbc_stage_describe,
+    odbc_stage_extract,
+    odbc_stage_summary,
+    odbc_stage_types,
+    odbc_stage_validation,
+)
+from odbc_verify import (
+    odbc_file_sha256,
+    odbc_image_ledger,
+    odbc_notebook_flow,
+    odbc_notebook_result,
+    odbc_notebook_step,
+    odbc_notebook_table,
+    odbc_site_ledger,
+)
+
+root = repro.find_root()
+cfg = repro.config_load(root / "configs/odbc-flow.yaml")
+repro.set_seed(cfg["seed"])
+
+
+# --- 判定表を Markdown で表示する（欠損は空欄にする）（../README.md「結果の確認」）---
+def show_table(columns, rows):
+    # --- 欠損と真偽値の表記をそろえ、縦棒を表の区切りから除く（../README.md「結果の確認」）---
+    def cell(value):
+        if value is None:
+            return ""
+        if isinstance(value, bool):
+            return "TRUE" if value else "FALSE"
+        return str(value).replace("|", "\\|")
+
+    # --- 右寄せにする数値かを判定する（真偽値は数に含めない）（../README.md「結果の確認」）---
+    def is_number(value):
+        return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
+
+    rows = [tuple(row) for row in rows]
+    rules = []
+    for index in range(len(columns)):
+        present = [row[index] for row in rows if row[index] is not None]
+        numeric = bool(present) and all(is_number(value) for value in present)
+        rules.append("---:" if numeric else ":---")
+    lines = ["| " + " | ".join(columns) + " |", "|" + "|".join(rules) + "|"]
+    lines += ["| " + " | ".join(cell(value) for value in row) + " |" for row in rows]
+    display(Markdown("\n".join(lines)))
+```
+
+```{python}
+#| label: begin
+extract = cfg["extract"]
+state = repro.run(
+    cfg,
+    inputs=[
+        "configs/odbc-flow.yaml",
+        extract["query"],
+        extract["validation"],
+        extract["metadata_sql"],
+        "notebooks/odbc-flow.qmd",
+    ],
+)
+flow = odbc_notebook_flow(
+    state, ["connection", "types", "describe", "extract", "validation", "summary", "chunk"]
+)
+flow.ledger.update({**odbc_image_ledger(), **odbc_site_ledger()})
+sql = (root / extract["query"]).read_text(encoding="utf-8")
+metadata_sql = (root / extract["metadata_sql"]).read_text(encoding="utf-8")
+params = extract["params"]
+settings = odbc_settings()
+show_table(
+    ["設定", "値"],
+    [
+        ("実行 ID", state.run_id),
+        ("取り出す SQL", extract["query"]),
+        ("SQL の ? に渡す値", ", ".join(str(value) for value in params)),
+        ("まとめて読むときの 1 回の行数", extract["batch_size"]),
+        ("分けて読むときの 1 回の行数", cfg["chunk"]["batch_size"]),
+        ("検証の条件", extract["validation"]),
+        ("型を調べる SQL", extract["metadata_sql"]),
+        ("データベース", settings["database"]),
+        ("ODBC ドライバー", settings["driver"]),
+    ],
+)
+```
+
+上の表は、この実行で使った設定です。接続先の名前とパスワードは、記録にも表にも出しません。「SQL の ? に渡す値」が `0` なら、score が 0 以上の行（自作データでは 3 行すべて）を取り出します。
+
+# 接続を確かめる（connection）
+
+`master` データベースで `SELECT 1` を流し、ODBC で SQL Server に繋がるかだけを見ます。データの有無によらない、いちばん軽い確かめです。繋がったら、SQL Server の版と種類も読みます。
+
+- **PASS になる条件**：列 `ok` に 1 が 1 行だけ返ること
+- 繋がらないときは FAIL になり、`notebook-checks.csv` の補足に、理由の分類（「証明書または暗号化設定を確認」「認証情報または利用者権限を確認」「接続先・ドライバー・データベース設定を確認」のどれか）が入ります。元のエラーの文は、接続先の名前などを含みうるので残しません
+
+```{python}
+#| label: connection
+# --- SELECT 1 で繋がるかを見て、SQL Server の版と種類を読む（../README.md「ノートブック」）---
+def record_connection():
+    result = odbc_stage_connection()
+    flow.ledger.update(result["value"])
+    return result
+
+
+server = odbc_notebook_step(flow, "connection", record_connection)
+if server is not None:
+    show_table(
+        ["項目", "値"],
+        [
+            ("SQL Server の版", server["sql_server_version"]),
+            ("SQL Server の種類", server["sql_server_edition"]),
+        ],
+    )
+```
+
+表の「SQL Server の版」は `SERVERPROPERTY('ProductVersion')`、「種類」は `SERVERPROPERTY('Edition')` の値です。ラボの SQL Server なら、2022（16.0 で始まる版）の Developer Edition になります。
+
+# 型を確かめる（types）
+
+型の見本の表 `dbo.type_fixture`（5 行。同じ値が `../contract/tests/types.json` にある）を取り出し、SQL Server の型が Python のどの型で届くか、値が崩れずに届くかを、項目ごとに確かめます。
+
+表の列は、`check`（項目）・`status`（PASS か FAIL）・`detail`（補足。型の項目では期待する種類）です。項目の意味は次のとおりです。
+
+| 項目 | 確かめること |
+|---|---|
+| `columns` | 列の名前と順が、見本と同じ |
+| `rows` | 行が 5 行ある |
+| `<列>:type` | その列が、期待する種類の Python の型で届く（`integer`・`bigint`→`int`、`text`→`str`、`decimal`→`Decimal`、`float`→`float`、`boolean`→`bool`、`date`→`date`、`datetime`→`datetime`） |
+| `big:exact` | bigint の 9007199254740993 と -9007199254740993 が、1 桁も失わずに届く（倍精度の数では最後の桁が変わってしまう値） |
+| `nulls` | SQL Server の NULL が、Python の `None` として届く |
+| `label:quote` | カンマと二重引用符を含む文字が、崩れずに届く |
+| `amount:value` | decimal の 12.50 が `Decimal("12.50")` として届く |
+
+- **PASS になる条件**：すべての項目が PASS
+- Python では、decimal は `Decimal` で桁を失わずに届きます。R では倍精度の数になるので、`<列>:type` の中身は言語ごとに違いますが、項目の名前と数は同じです
+
+```{python}
+#| label: types
+# --- 型の見本の表を取り出し、項目ごとに確かめて types-checks.csv に書く（../README.md「ノートブック」）---
+def record_types():
+    result = odbc_stage_types()
+    odbc_notebook_table(flow, "types-checks.csv", CHECK_COLUMNS, result["value"])
+    return result
+
+
+type_table = odbc_notebook_step(flow, "types", record_types)
+if type_table is not None:
+    show_table(CHECK_COLUMNS, type_table)
+```
+
+# 列の型を調べる（describe）
+
+これから取り出す SQL（`../contract/extract-fixture-filtered.sql`）の結果の列を、2 つの側から調べます。1 つは ODBC（pyodbc）が Python に渡す型、もう 1 つは SQL Server 自身が答える型（`sys.sp_describe_first_result_set`）です。SQL に `?` があると SQL Server は型を答えられないので、同じ SQL を名前付きの変数で書いたもの（`../contract/describe-fixture.sql`）と、その型の宣言（`@minimum int`）を使います。
+
+表の列は次のとおりです。
+
+| 列 | 中身 |
+|---|---|
+| `ordinal` | 列の順番（1 から） |
+| `name` | 列の名前 |
+| `sql_type` | SQL Server の型（例：`int`・`varchar(8)`） |
+| `language_type` | Python が受け取る型（例：`builtins.int`・`builtins.str`） |
+| `nullable` | SQL Server で NULL を許すか（`TRUE`・`FALSE`） |
+
+- **PASS になる条件**：両方の側の列の名前と順が合うこと（合わなければ止まり、FAIL になります）
+- 型を調べることと、次の段で取り出すことは、別々に SQL を流します。そのあいだにデータが変われば、結果が違うこともあります
+
+```{python}
+#| label: describe
+# --- 結果の列の型を、ODBC と SQL Server の両方から調べて schema.csv に書く（../README.md「ノートブック」）---
+def record_schema():
+    result = odbc_stage_describe(sql, params, metadata_sql, extract["metadata_params"])
+    odbc_notebook_table(flow, "schema.csv", ODBC_SCHEMA_COLUMNS, result["value"])
+    return result
+
+
+schema_rows = odbc_notebook_step(flow, "describe", record_schema)
+if schema_rows is not None:
+    show_table(ODBC_SCHEMA_COLUMNS, schema_rows)
+```
+
+# データを取り出す（extract）
+
+同じ SQL を、`?` に設定の値を渡して流し、結果のすべての行を Python の列名と行のリストに読みます。一度に読む行数は設定の「まとめて読むときの 1 回の行数」で、読み終えた分を最後に 1 つにまとめます。取り出したデータは、CSV などのファイルを経由せず、メモリの中だけで扱います。
+
+- **PASS になる条件**：止まらずに読めること（補足に `rows=<行数>` が入ります）
+- ここでは、取り出した値そのものは表に出しません。本物のデータでは、個人の情報を含みうるためです。下の表は、行数・列数・列の名前だけです
+
+```{python}
+#| label: extract
+# --- SQL を流し、すべての行をメモリに読む（値は表に出さない）（../README.md「ノートブック」）---
+def record_extract():
+    result = odbc_stage_extract(sql, params, extract["batch_size"])
+    columns, rows = result["value"]
+    flow.ledger.update(
+        n_rows=len(rows),
+        n_columns=len(columns),
+        columns=",".join(columns),
+        database=settings["database"],
+        data_version=os.getenv("LAB_DATA_VERSION", ""),
+    )
+    return result
+
+
+data = odbc_notebook_step(flow, "extract", record_extract)
+if data is not None:
+    data_columns, data_rows = data
+    show_table(
+        ["項目", "値"],
+        [("行数", len(data_rows)), ("列数", len(data_columns)), ("列の名前", ", ".join(data_columns))],
+    )
+```
+
+自作データ（3 行）で、条件が `0` なら、行数は 3、列は `fixture_id`・`category`・`score` の 3 つです。
+
+# 取り出したデータを確かめる（validation）
+
+読んだ表を、約束事の検証の条件（`../contract/fixture-validation.json`）で調べます。検査ごとに、条件に合わなかった値の数（違反の数）を数えます。値そのものは結果に入れません。
+
+表の列は、`check`（検査）・`column`（列。表全体の検査では空）・`status`（PASS か FAIL）・`violations`（違反の数）です。検査の意味は次のとおりです。
+
+| 検査 | 確かめること | 違反の数え方 |
+|---|---|---|
+| `columns` | 列の名前と順が、条件と同じ | 違えば 1 |
+| `min_rows`・`max_rows` | 行数が、条件の範囲に入る | 外れれば 1 |
+| `type` | 列の値が、条件の種類（整数・数値・文字など）に合う | 合わない値の数（欠損は数えない） |
+| `required` | 欠損（NULL）が無い | 欠損の数 |
+| `unique` | 同じ値が 2 度出ない | 重なった値の数（欠損は除く） |
+| `min`・`max` | 値が、条件の下限・上限の中にある | 外れた値の数 |
+
+- **PASS になる条件**：すべての検査の違反が 0
+- FAIL のときは、`notebook-checks.csv` の補足に、通らなかった検査が `列:検査` の形で、カンマでつないで入ります（例：`score:max`）
+
+```{python}
+#| label: validation
+# --- 取り出した表を検証の条件で調べ、検査ごとの結果を validation-checks.csv に書く（../README.md「ノートブック」）---
+def record_validation():
+    result = odbc_stage_validation(data_columns, data_rows, root / extract["validation"])
+    columns, rows = result["value"]["table"]
+    odbc_notebook_table(flow, "validation-checks.csv", columns, rows)
+    flow.ledger.update(
+        validation_ok=result["value"]["validation"]["ok"],
+        validation_failures=sum(row[2] == "FAIL" for row in rows),
+        validation_failed_checks=result["detail"],
+    )
+    return result
+
+
+validation = odbc_notebook_step(flow, "validation", record_validation)
+if validation is not None:
+    show_table(*validation["table"])
+```
+
+# 集計する（summary）
+
+取り出した表から、category ごとの件数（`row_count`）と score の合計（`total_score`）を出し、約束事の期待値（`../contract/fixture-summary.json`）と比べます。並びは category の文字コードの順で、言語やロケールによらず同じになります。
+
+下の表は、出した集計（`row_count`・`total_score`）と期待値（`row_count_expected`・`total_score_expected`）を、category ごとに横に並べたものです。
+
+- **PASS になる条件**：集計が期待値と、すべての値で同じ
+- 違うときは FAIL になり、補足に「期待値と違う」と入ります。集計の結果は、違っても `summary.csv` に書きます（期待値どおりなら、`../contract/tests/fixture-summary.csv` と同じバイトになります）
+- 期待値は、条件が `0` のときの自作データに合わせてあります。条件や SQL を変えたら、期待値も合わせて変えてください
+
+```{python}
+#| label: summary
+# --- category ごとに集計して summary.csv に書き、期待値と比べる（../README.md「ノートブック」）---
+def record_summary():
+    return odbc_stage_summary(
+        data_columns, data_rows,
+        lambda table: odbc_notebook_table(flow, "summary.csv", FIXTURE_SUMMARY_COLUMNS, table),
+    )
+
+
+totals = odbc_notebook_step(flow, "summary", record_summary)
+if totals is not None:
+    found = {row[0]: row[1:] for row in totals}
+    expected = {row[0]: row[1:] for row in fixture_expected()}
+    show_table(
+        [*FIXTURE_SUMMARY_COLUMNS, "row_count_expected", "total_score_expected"],
+        [
+            (category, *found.get(category, (None, None)), *expected.get(category, (None, None)))
+            for category in sorted(set(found) | set(expected))
+        ],
+    )
+```
+
+# 分けて読みながら集計する（chunk）
+
+大きなデータでは、すべての行をメモリにためられないことがあります。そこで、同じ SQL を「分けて読むときの 1 回の行数」（自作データでは 2 行）ずつ読み、読んだ分をその場で集計してから捨てます。持ち続けるのは、行数・score の欠損の数・score の最小と最大だけです。
+
+表の列は、`n_rows`（読んだ行数）・`missing_score`（score が欠損だった行の数）・`min_score`・`max_score`（score の最小と最大。score が 1 つも無ければ空）です。
+
+- **PASS になる条件**：分けて読んだ行数が、`extract` でまとめて読んだ行数と同じ
+- 列が `fixture_id`・`category`・`score` でなければ止まり、FAIL になります
+
+```{python}
+#| label: chunk
+# --- 少しずつ読み、読んだ分をその場で集計して捨てる（chunk-summary.csv に書く）（../README.md「ノートブック」）---
+def record_chunk():
+    result = odbc_stage_chunk(sql, params, cfg["chunk"]["batch_size"], len(data_rows))
+    odbc_notebook_table(flow, "chunk-summary.csv", *result["value"]["table"])
+    running = result["value"]["running"]
+    flow.ledger.update(chunk_rows=running["n_rows"], missing_score=running["missing_score"])
+    return result
+
+
+chunk = odbc_notebook_step(flow, "chunk", record_chunk)
+if chunk is not None:
+    show_table(*chunk["table"])
+```
+
+# 結果をまとめる
+
+段ごとの判定と補足を `notebook-checks.csv` に書き、結果の一覧（`outputs/tables/lab-results.csv`）に 1 行足してから、記録を閉じます。
+
+下の表の列は、`check`（段）・`status`（PASS・FAIL・SKIP）・`detail`（補足）です。補足には、通ったときは `rows=<行数>`・`columns=<列数>` のような数を、通らなかったときは、通らなかった検査（`列:検査`）・「期待値と違う」・止まった理由の分類を書きます。前の段で止まって走らなかった段は SKIP で、補足に止まった段の名前と「で停止」が入ります。
+
+結果の一覧の行は、`kind` が `notebook:odbc-flow`、`result` が全体の判定（1 つでも FAIL なら FAIL）、`failed` が実際に走って FAIL になった段の名前、`file` がこの `notebook-checks.csv` の場所です。過去の確認（`verify`）や検査の行と、同じ表で見比べられます。
+
+```{python}
+#| label: finish
+checks = [odbc_check_row(stage, status, flow.details[stage]) for stage, status in flow.checks.items()]
+written = [*flow.artifacts, root / "outputs" / "tables" / state.run_id / "notebook-checks.csv"]
+try:
+    reason = odbc_notebook_result(state, "odbc-flow", flow)
+except Exception as exc:
+    repro.fail(state, exc)
+    raise
+if reason:
+    repro.fail(state, reason)
+    raise RuntimeError(reason)
+repro.finish(state)
+show_table(CHECK_COLUMNS, checks)
+```
+
+この実行で書いたファイルは、次のとおりです。どれも記録（`outputs/repro/<実行 ID>/<実行 ID>_run.json`）の成果物に、SHA-256 とともに載っています。
+
+```{python}
+#| label: files
+show_table(
+    ["ファイル", "SHA-256"],
+    [(path.relative_to(root).as_posix(), odbc_file_sha256(path)) for path in written],
+)
+```

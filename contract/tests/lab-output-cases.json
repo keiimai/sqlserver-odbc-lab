@@ -1,0 +1,47 @@
+{
+  "column": "列,\"",
+  "values": [
+    "日本,\"字\"\n次",
+    ""
+  ],
+  "header": "\"列,\"\"\"\n",
+  "data": "\"日本,\"\"字\"\"\n次\"\n\"\"\n",
+  "sha256": "289a53cb8a1c87102a8081ab8a13ceab97d3095d2c1d3a069602e63bb7cc7616",
+  "results_header": "\"time\",\"kind\",\"result\",\"failed\",\"run_id\",\"file\"\n",
+  "results": [
+    {
+      "input": {
+        "kind": "種類",
+        "statuses": [
+          "PASS",
+          "WARN",
+          "FAIL",
+          "SKIP"
+        ],
+        "items": [
+          "通過",
+          "注,意",
+          "失\"敗",
+          "省略"
+        ],
+        "file": "表\n二",
+        "run_id": "run"
+      },
+      "row": "\"2026-01-02 09:00:00\",\"種類\",\"FAIL\",\"注,意・失\"\"敗\",\"run\",\"表\n二\"\n"
+    },
+    {
+      "input": {
+        "kind": "次",
+        "statuses": [
+          "PASS"
+        ],
+        "items": [
+          "省略"
+        ],
+        "file": "",
+        "run_id": ""
+      },
+      "row": "\"2026-01-02 09:00:00\",\"次\",\"PASS\",\"\",\"\",\"\"\n"
+    }
+  ]
+}

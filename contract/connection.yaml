@@ -1,0 +1,13 @@
+# --- 接続の既定（R の R/odbc.R と Python の src/odbc.py が読む。環境変数があればそちらを使う）（../README.md「約束事」）---
+# compose.yaml（sqlserver・sqlserver_odbc_lab_r・sqlserver_odbc_lab_python）にも同じ値が書いてあり、両方の言語のテストが食い違いを止める。
+driver: "ODBC Driver 18 for SQL Server"
+host: "127.0.0.1"
+port: 11434
+database: "OdbcLab"
+user: "sa"
+
+# --- 解析環境のコンテナの中から見た接続先（compose.yaml の LAB_SQL_SERVER）---
+container_server: "tcp:sqlserver,1433"
+
+# --- 自己署名証明書を既定で信頼する、ラボの接続先（これ以外の接続先では証明書を検証する）---
+local_server_pattern: "^tcp:(sqlserver,1433|(127[.]0[.]0[.]1|localhost),[0-9]+)$"

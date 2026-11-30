@@ -1,0 +1,38 @@
+# --- 検査・実行のコンテナ（ラボの根の ./lab が起こす。直に使うときは LAB_RUNNER_TAG を渡して docker compose -f runner/compose.runner.yaml）（README.md）---
+name: sqlserver-odbc-lab-runner
+
+services:
+  runner:
+    # タグは、イメージに入るファイル（Dockerfile・lab-runner-entrypoint.sh）の中身の SHA-256 の頭 12 字（../lab が決める）
+    image: sqlserver-odbc-lab-runner:${LAB_RUNNER_TAG:?../lab が決める}
+    build:
+      context: .
+    # 作るのは ../lab だけ（イメージが無いときに docker compose build）。up では作らず、取りにも行かない
+    pull_policy: never
+    # 中で専用の Docker を動かすため、特権で動かす（ラボでの検証のためだけのもの。README.md「検査・実行のコンテナ」）
+    privileged: true
+    environment:
+      # 中の SQL Server・RStudio Server・JupyterLab のポートを、このコンテナの外（Mac）へ中継できるようにする
+      LAB_PUBLISH_ADDRESS: 0.0.0.0
+    volumes:
+      # ラボの根（道具・結果・ドライバー一式）。届いた tar の置き場は、読み取りだけで重ねる
+      - ..:/lab
+      - ../images:/lab/images:ro
+      # 中の Docker の中身（読み込んだイメージ・SQL Server のイメージ）。./lab reset で消す
+      - docker-data:/var/lib/docker
+    # Mac からは 127.0.0.1 だけで受ける（SQL Server・RStudio Server・JupyterLab。番号は ./lab up のときに決まる）
+    ports:
+      - "127.0.0.1:${LAB_SQL_PORT:-11434}:${LAB_SQL_PORT:-11434}"
+      - "127.0.0.1:${LAB_RSTUDIO_PORT:-18787}:${LAB_RSTUDIO_PORT:-18787}"
+      - "127.0.0.1:${LAB_JUPYTER_PORT:-18888}:${LAB_JUPYTER_PORT:-18888}"
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 3s
+      timeout: 10s
+      retries: 40
+    # 止めるとき、中の dockerd がコンテナを片付ける時間
+    stop_grace_period: 60s
+
+volumes:
+  docker-data:
+    name: sqlserver-odbc-lab-docker

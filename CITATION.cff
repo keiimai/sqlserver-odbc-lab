@@ -1,0 +1,23 @@
+# --- 引用の情報（README.md「判断の記録・引用・ライセンス」）---
+
+cff-version: 1.2.0
+title: "SQL Server ODBC Lab"
+message: "このラボを使った成果を公表する際は、下記の情報で引用してください。"
+type: software
+authors:
+  - family-names: "Imai"
+    given-names: "Kei"
+    email: "keiimai1220@gmail.com"
+    affiliation: "The University of Tokyo, Japan"
+abstract: >-
+  届いた R と Python の解析環境のイメージ（tar）から、SQL Server に ODBC で繋ぎ、取得・検証・集計を確かめるラボ。
+  受け取るイメージ（言語と ODBC の受け口だけを持つ）・持ち込み先（SQL Server・ODBC ドライバー一式・接続の設定を渡す）・ラボ（持ち込み先を真似る）の役割を分け、すべての処理を検査・実行のコンテナの中で行う。R と Python は同じ約束事（接続の既定・取得の SQL・期待値・CSV の書き方）を読み、同じ値から同じバイトの CSV を書く。実行ごとの記録は、骨格（r_skeleton_jp・python_skeleton_jp）の記録層が残す。
+license: MIT
+version: 0.1.0
+date-released: "2026-11-26"
+keywords:
+  - reproducible research
+  - SQL Server
+  - ODBC
+  - R
+  - Python

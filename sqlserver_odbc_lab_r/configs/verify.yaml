@@ -1,0 +1,12 @@
+# --- 通しの確認に使う設定 ---
+seed: 42
+experiment_name: verify_odbc
+data:
+  mode: synthetic
+repro:
+  enabled: true
+extract:
+  query: ../contract/extract-fixture-filtered.sql
+  params: [0]
+  batch_size: 1000
+  validation: ../contract/fixture-validation.json

@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# --- R と Python のコミット前の検査を、それぞれのプロジェクトを根として呼び出す（README.md「コミット前の検査」）---
+set -uo pipefail
+
+# --- リポジトリ（親）の根に移る ---
+root="$(git rev-parse --show-toplevel)" || exit 1
+cd "$root" || exit 1
+gitdir="$(git rev-parse --absolute-git-dir)" || exit 1
+index="${GIT_INDEX_FILE:-${gitdir}/index}"
+children=(sqlserver_odbc_lab_r sqlserver_odbc_lab_python)
+
+fail=0
+for child in "${children[@]}"; do
+  hook="$root/$child/.githooks/pre-commit"
+  if [ ! -f "$hook" ]; then
+    printf '\033[31m[pre-commit]\033[0m %s の骨格のフックがありません: %s\n' "$child" "$hook" >&2
+    fail=1
+    continue
+  fi
+  printf '[pre-commit] %s の骨格の検査\n' "$child" >&2
+
+  # --- 子の見え方（親の objects を共有する bare の git）を用意する ---
+  view="$gitdir/child-views/$child"
+  if [ ! -f "$view/HEAD" ]; then
+    git init -q --bare "$view" || { fail=1; continue; }
+  fi
+  printf '%s\n' "$gitdir/objects" > "$view/objects/info/alternates"
+
+  # --- 子の索引：親の索引のうち、子のフォルダの下の項目を、子の根からのパスにして入れる ---
+  rm -f "$view/index"
+  while IFS= read -r -d '' entry; do
+    meta="${entry%%$'\t'*}"
+    path="${entry#*$'\t'}"
+    printf '%s\t%s\0' "$meta" "${path#"$child/"}"
+  done < <(GIT_INDEX_FILE="$index" git ls-files -s -z -- "$child/") \
+    | GIT_DIR="$view" GIT_INDEX_FILE="$view/index" git update-index -z --index-info || { fail=1; continue; }
+
+  # --- 子の HEAD：親の HEAD の子のフォルダの木（無ければ、まだコミットの無い形にする）---
+  if tree="$(git rev-parse --verify -q "HEAD:$child" 2>/dev/null)"; then
+    commit="$(GIT_DIR="$view" GIT_AUTHOR_NAME=view GIT_AUTHOR_EMAIL=view@localhost \
+      GIT_COMMITTER_NAME=view GIT_COMMITTER_EMAIL=view@localhost \
+      GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' GIT_COMMITTER_DATE='2000-01-01T00:00:00Z' \
+      git commit-tree "$tree" -m "view of $child" </dev/null)" || { fail=1; continue; }
+    GIT_DIR="$view" git update-ref HEAD "$commit" || { fail=1; continue; }
+  else
+    GIT_DIR="$view" git update-ref -d HEAD 2>/dev/null || true
+  fi
+
+  # --- 子の骨格のフックを、子を根とする見え方で走らせる（フックは書き換えない）---
+  (cd "$root/$child" && GIT_DIR="$view" GIT_WORK_TREE="$root/$child" GIT_INDEX_FILE="$view/index" \
+    bash "$hook" "$@") || fail=1
+done
+
+if [ "$fail" -ne 0 ]; then
+  echo "[pre-commit] 子の検査に指摘があります。上の案内に従って直し、git add してからもう一度 commit してください。" >&2
+  exit 1
+fi
+exit 0

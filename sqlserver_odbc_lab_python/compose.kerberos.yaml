@@ -1,0 +1,19 @@
+# --- Kerberos の設定とチケットを差し込む（../README.md「Windows 認証」）---
+services:
+  jupyter:
+    environment:
+      KRB5_CONFIG: /opt/lab-krb5/krb5.conf
+      KRB5CCNAME: FILE:/opt/lab-krb5/ccache
+    volumes:
+      - type: bind
+        source: ${LAB_KRB5_CONF_MOUNT:?tools/lab.* が決める}
+        target: /opt/lab-krb5/krb5.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LAB_KRB5_CCACHE_MOUNT:?tools/lab.* が決める}
+        target: /opt/lab-krb5/ccache
+        read_only: true
+        bind:
+          create_host_path: false

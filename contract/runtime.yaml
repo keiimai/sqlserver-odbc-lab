@@ -1,0 +1,11 @@
+# --- 実行環境の決まり（R と Python の compose.yaml の environment に書く。両方の言語のテストが食い違いを止める）（README.md）---
+# 実行 ID と記録の時刻の時刻帯（記録層は TZ を読む。rocker のイメージは Etc/UTC を設定しているので、上書きする）
+timezone: "Asia/Tokyo"
+
+# 数値計算のスレッド数（記録層は 1 でなければ警告する）
+threads: 1
+thread_variables:
+  - OMP_NUM_THREADS
+  - OPENBLAS_NUM_THREADS
+  - MKL_NUM_THREADS
+  - NUMEXPR_NUM_THREADS

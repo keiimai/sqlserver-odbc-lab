@@ -1,0 +1,75 @@
+# Python の解析環境（JupyterLab）。共通の仮想 SQL Server（../sqlserver）とは、外部ネットワーク sqlserver-odbc-lab でつながる。
+name: sqlserver-odbc-lab-python
+
+services:
+  jupyter:
+    # ../images/ に届いた tar のイメージだけを使う（作らない・取りに行かない）。
+    # tools/lab.py が tar を取り込み、タグとプラットフォームを LAB_IMAGE・LAB_PLATFORM で渡す
+    image: ${LAB_IMAGE:-lab-image-not-selected}
+    pull_policy: never
+    platform: ${LAB_PLATFORM:-linux/arm64}
+    # JupyterLab の起動（スクリプトはイメージに焼かず、根から渡す）
+    command: ["sh", "/home/lab/sqlserver_odbc_lab/sqlserver_odbc_lab_python/tools/start-analysis.sh"]
+    environment:
+      JUPYTER_TOKEN: ${LAB_JUPYTER_TOKEN:-}
+      LAB_BROWSER_NO_AUTH: ${LAB_BROWSER_NO_AUTH:-0}
+      # 接続先（既定はラボの SQL Server。既にある SQL Server なら LAB_SQL_SERVER で渡す）
+      LAB_SQL_SERVER: ${LAB_SQL_SERVER:-tcp:sqlserver,1433}
+      LAB_SQL_DATABASE: ${LAB_SQL_DATABASE:-OdbcLab}
+      LAB_SQL_PASSWORD: ${LAB_SQL_PASSWORD:-}
+      # 接続の追加の設定（tools/lab.* の LAB_CONNECTION_ENV と同じ並び）。値を書かないので、起こすときに設定してあれば渡し、
+      # 無ければコンテナでも設定しない（空の文字を入れると、接続の既定 ../contract/connection.yaml が効かなくなるため）
+      LAB_SQL_USER:
+      LAB_ODBC_DRIVER:
+      LAB_TRUST_SERVER_CERTIFICATE:
+      LAB_ODBC_EXTRA:
+      # 持ち込み先が渡す ODBC ドライバー一式（../README.md「差し込むもの」。tools/lab.* が LAB_ODBC_DRIVER_MOUNT・LAB_IMAGE_PATH を決める）
+      ODBCSYSINI: /opt/lab-odbc/etc
+      LD_LIBRARY_PATH: /opt/lab-odbc/lib
+      PATH: /opt/lab-odbc/bin:${LAB_IMAGE_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
+      # import repro・import odbc ができるように src/ を読み込み先に足す（README.md「使い方」）
+      PYTHONPATH: /home/lab/sqlserver_odbc_lab/sqlserver_odbc_lab_python/src
+      # 記録層は、ハッシュの種が決まっていなければ警告する（docs/REPRODUCIBILITY.md 4 節）
+      PYTHONHASHSEED: "42"
+      # 時刻帯とスレッド数は ../contract/runtime.yaml の決まり
+      TZ: Asia/Tokyo
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+    ports:
+      # 公開先は既定で 127.0.0.1（検査・実行のコンテナの中では 0.0.0.0 にして、外の Mac へ中継する。../runner/compose.runner.yaml）
+      - "${LAB_PUBLISH_ADDRESS:-127.0.0.1}:${LAB_JUPYTER_PORT:-18888}:8888"
+    # JupyterLab が応答するまで待つ（tools/lab.py の start が --wait で待つ。/api は認証なしで版を返す）
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/api', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    working_dir: /home/lab/sqlserver_odbc_lab/sqlserver_odbc_lab_python
+    volumes:
+      # リポジトリの根を丸ごと置き、このプロジェクトを作業フォルダにする（../contract もそのまま読める）。
+      # 記録層が git のコミットを取れるように .git も見せる（読み取りだけで重ね、コンテナから Git を変えない）
+      - ..:/home/lab/sqlserver_odbc_lab
+      - ../.git:/home/lab/sqlserver_odbc_lab/.git:ro
+      # ODBC ドライバー一式を読み取りで差し込む（受け取ったイメージは変えない）
+      - type: bind
+        source: ${LAB_ODBC_DRIVER_MOUNT:-../mounts/odbc-driver/not-selected}/opt/microsoft
+        target: /opt/microsoft
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LAB_ODBC_DRIVER_MOUNT:-../mounts/odbc-driver/not-selected}
+        target: /opt/lab-odbc
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - lab
+
+networks:
+  lab:
+    name: sqlserver-odbc-lab
+    external: true

@@ -1,0 +1,20 @@
+{
+  "description": "CSV の書き方の見本。dbo.type_fixture（sqlserver/sql/setup-fixture.sql）と同じ値。decimal と bigint は桁を失わないよう文字で持つ。",
+  "columns": [
+    {"name": "id", "type": "integer", "sql": "int"},
+    {"name": "label", "type": "text", "sql": "nvarchar(50)"},
+    {"name": "amount", "type": "decimal", "sql": "decimal(10, 2)"},
+    {"name": "ratio", "type": "float", "sql": "float"},
+    {"name": "flag", "type": "boolean", "sql": "bit"},
+    {"name": "day", "type": "date", "sql": "date"},
+    {"name": "stamp", "type": "datetime", "sql": "datetime2(3)"},
+    {"name": "big", "type": "bigint", "sql": "bigint"}
+  ],
+  "rows": [
+    [1, "alpha", "12.50", 0.1, true, "2026-01-02", "2026-01-02 03:04:05", "9007199254740993"],
+    [2, "カンマ,と\"引用符\"", "-3.00", 1e-05, false, "1999-12-31", "1999-12-31 23:59:59.123", "-1"],
+    [3, "改行\nを含む", null, null, null, null, null, null],
+    [4, "", "0.00", 123456789.123, true, "2000-02-29", "2000-02-29 00:00:00.5", "0"],
+    [5, null, "1234567.89", -2.5, false, "1970-01-01", "1970-01-01 00:00:00", "-9007199254740993"]
+  ]
+}

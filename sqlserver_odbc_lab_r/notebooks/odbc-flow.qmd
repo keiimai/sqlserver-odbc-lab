@@ -1,0 +1,292 @@
+---
+title: "SQL Server から ODBC で取り出して確かめる（R）"
+---
+
+このレポートは、R の解析環境から SQL Server に ODBC で繋ぎ、ラボの自作データ（`../sqlserver/sql/setup-fixture.sql` の 2 つの表）を取り出して、型・中身・集計が約束事（`../contract/`）のとおりかを、はじめから終わりまで 1 回で確かめた記録です。Python のプロジェクトにも、同じ段を同じ順に確かめるノートブック（`notebooks/odbc-flow.qmd`）があり、書き出す CSV も同じ形です。
+
+::: {.callout-note}
+## このレポートの読み方
+
+- 節ごとに「何をするか」「表の見方」「PASS になる条件」を、表の上に書いてあります。説明を読んでから表を見てください。
+- **PASS** は期待どおりだったこと、**FAIL** は期待と違ったか、途中で止まったことです。前の段が FAIL なら、後ろの段は走らせず **SKIP** と記録します。補足には「connection で停止」のように、止まった段の名前が入ります。
+- 段のどれかが FAIL なら、最後の節で記録を「失敗」として閉じ、描画を止めます（HTML はできません）。**この HTML が開けているなら、すべての段が PASS だったということです。**
+- コードは折りたたんであります。見るときは「コードを表示」を押します。
+- 実行 ID は、題名の下に出ています。下の表のファイルは、どれも `outputs/tables/<実行 ID>/` にあります。
+:::
+
+| 段 | すること | PASS になる条件 | 結果を書くファイル |
+|---|---|---|---|
+| `connection` | SQL Server に繋ぎ、`SELECT 1` を流す | 1 が 1 行だけ返る | `notebook-checks.csv` |
+| `types` | 型の見本の表（`dbo.type_fixture`）を取り出し、R の型と値を見る | すべての項目が PASS | `types-checks.csv` |
+| `describe` | 取り出す SQL の結果の列と型を、SQL Server と R の両方から調べる | 両方の列の名前と順が合う | `schema.csv` |
+| `extract` | 約束事の SQL を条件付きで流し、すべての行をメモリに読む | 止まらずに読める | `notebook-checks.csv`（行数） |
+| `validation` | 読んだ表を、検証の条件（列・型・欠損・重複・範囲・行数）で調べる | すべての検査が PASS | `validation-checks.csv` |
+| `summary` | category ごとの件数と score の合計を出し、期待値と比べる | 期待値と同じ | `summary.csv` |
+| `chunk` | 同じ SQL を少しずつ分けて読み、読みながら集計する | 行数が `extract` と同じ | `chunk-summary.csv` |
+
+最後に、段ごとの判定を `notebook-checks.csv` に書き、結果の一覧（`outputs/tables/lab-results.csv`）に `notebook:odbc-flow` の 1 行を足します。書いたファイルは、記録（`outputs/repro/<実行 ID>/`）にも SHA-256 とともに載ります。
+
+# 準備
+
+設定ファイル `configs/odbc-flow.yaml` を読み、乱数の種を決めてから、記録を始めます。記録を始めると実行 ID が決まり、ここから下で書くファイルはすべて、この実行 ID のフォルダに入ります。
+
+```{r}
+#| label: setup
+root <- normalizePath(Sys.getenv("REPRO_ROOT", if (file.exists("R/repro.R")) "." else ".."))
+knitr::opts_knit$set(root.dir = root)
+for (path in list.files(file.path(root, "R"), pattern = "[.][Rr]$", full.names = TRUE)) {
+  source(path)
+}
+cfg <- repro_config_load(file.path(root, "configs/odbc-flow.yaml"))
+repro_set_seed(cfg$seed)
+# --- 判定表を Markdown で表示する（欠損は空欄にする）（../README.md「結果の確認」）---
+show_table <- function(table) {
+  old <- options(knitr.kable.NA = "")
+  on.exit(options(old))
+  knitr::kable(table, row.names = FALSE)
+}
+```
+
+```{r}
+#| label: begin
+state <- repro_run(cfg, inputs = c("configs/odbc-flow.yaml", cfg$extract$query,
+                                   cfg$extract$validation, cfg$extract$metadata_sql,
+                                   "notebooks/odbc-flow.qmd"))
+flow <- odbc_notebook_flow(state, c("connection", "types", "describe", "extract", "validation",
+                                    "summary", "chunk"))
+flow$ledger <- c(odbc_image_ledger(), odbc_site_ledger())
+sql <- paste(readLines(cfg$extract$query, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+metadata_sql <- paste(readLines(cfg$extract$metadata_sql, warn = FALSE, encoding = "UTF-8"),
+                      collapse = "\n")
+params <- as.list(cfg$extract$params)
+settings <- odbc_settings()
+show_table(stats::setNames(data.frame(
+  c("実行 ID", "取り出す SQL", "SQL の ? に渡す値", "まとめて読むときの 1 回の行数",
+    "分けて読むときの 1 回の行数", "検証の条件", "型を調べる SQL", "データベース",
+    "ODBC ドライバー"),
+  c(state$run_id, cfg$extract$query, paste(unlist(params), collapse = ", "),
+    cfg$extract$batch_size, cfg$chunk$batch_size, cfg$extract$validation,
+    cfg$extract$metadata_sql, settings$database, settings$driver)
+), c("設定", "値")))
+```
+
+上の表は、この実行で使った設定です。接続先の名前とパスワードは、記録にも表にも出しません。「SQL の ? に渡す値」が `0` なら、score が 0 以上の行（自作データでは 3 行すべて）を取り出します。
+
+# 接続を確かめる（connection）
+
+`master` データベースで `SELECT 1` を流し、ODBC で SQL Server に繋がるかだけを見ます。データの有無によらない、いちばん軽い確かめです。繋がったら、SQL Server の版と種類も読みます。
+
+- **PASS になる条件**：列 `ok` に 1 が 1 行だけ返ること
+- 繋がらないときは FAIL になり、`notebook-checks.csv` の補足に、理由の分類（「証明書または暗号化設定を確認」「認証情報または利用者権限を確認」「接続先・ドライバー・データベース設定を確認」のどれか）が入ります。元のエラーの文は、接続先の名前などを含みうるので残しません
+
+```{r}
+#| label: connection
+server <- odbc_notebook_step(flow, "connection", function() {
+  result <- odbc_stage_connection()
+  flow$ledger <- c(flow$ledger, result$value)
+  result
+})
+if (!is.null(server)) {
+  show_table(stats::setNames(data.frame(c("SQL Server の版", "SQL Server の種類"),
+                                        c(server$sql_server_version, server$sql_server_edition)),
+                             c("項目", "値")))
+}
+```
+
+表の「SQL Server の版」は `SERVERPROPERTY('ProductVersion')`、「種類」は `SERVERPROPERTY('Edition')` の値です。ラボの SQL Server なら、2022（16.0 で始まる版）の Developer Edition になります。
+
+# 型を確かめる（types）
+
+型の見本の表 `dbo.type_fixture`（5 行。同じ値が `../contract/tests/types.json` にある）を取り出し、SQL Server の型が R のどの型で届くか、値が崩れずに届くかを、項目ごとに確かめます。
+
+表の列は、`check`（項目）・`status`（PASS か FAIL）・`detail`（補足。型の項目では期待する種類）です。項目の意味は次のとおりです。
+
+| 項目 | 確かめること |
+|---|---|
+| `columns` | 列の名前と順が、見本と同じ |
+| `rows` | 行が 5 行ある |
+| `<列>:type` | その列が、期待する種類の R の型で届く（`integer`→整数、`text`→文字、`decimal`・`float`→数値、`boolean`→論理値、`date`→`Date`、`datetime`→`POSIXct`、`bigint`→`bit64::integer64`） |
+| `big:exact` | bigint の 9007199254740993 と -9007199254740993 が、1 桁も失わずに届く（倍精度の数では最後の桁が変わってしまう値） |
+| `nulls` | SQL Server の NULL が、R の欠損（`NA`）として届く |
+| `label:quote` | カンマと二重引用符を含む文字が、崩れずに届く |
+| `amount:value` | decimal の 12.50 が 12.5 として届く |
+
+- **PASS になる条件**：すべての項目が PASS
+- R では、decimal は倍精度の数になります（15 桁を超える桁は失います）。Python では `Decimal` で届くので、`<列>:type` の中身は言語ごとに違いますが、項目の名前と数は同じです
+
+```{r}
+#| label: types
+types <- odbc_notebook_step(flow, "types", function() {
+  result <- odbc_stage_types()
+  odbc_notebook_table(flow, "types-checks.csv", result$value)
+  result
+})
+if (!is.null(types)) show_table(types)
+```
+
+# 列の型を調べる（describe）
+
+これから取り出す SQL（`../contract/extract-fixture-filtered.sql`）の結果の列を、2 つの側から調べます。1 つは ODBC が R に渡す型、もう 1 つは SQL Server 自身が答える型（`sys.sp_describe_first_result_set`）です。SQL に `?` があると SQL Server は型を答えられないので、同じ SQL を名前付きの変数で書いたもの（`../contract/describe-fixture.sql`）と、その型の宣言（`@minimum int`）を使います。
+
+表の列は次のとおりです。
+
+| 列 | 中身 |
+|---|---|
+| `ordinal` | 列の順番（1 から） |
+| `name` | 列の名前 |
+| `sql_type` | SQL Server の型（例：`int`・`varchar(8)`） |
+| `language_type` | R が受け取った型（例：`integer`・`character`） |
+| `nullable` | SQL Server で NULL を許すか（`TRUE`・`FALSE`） |
+
+- **PASS になる条件**：両方の側の列の名前と順が合うこと（合わなければ止まり、FAIL になります）
+- 型を調べることと、次の段で取り出すことは、別々に SQL を流します。そのあいだにデータが変われば、結果が違うこともあります
+
+```{r}
+#| label: describe
+schema <- odbc_notebook_step(flow, "describe", function() {
+  result <- odbc_stage_describe(sql, params, metadata_sql, cfg$extract$metadata_params)
+  odbc_notebook_table(flow, "schema.csv", result$value)
+  result
+})
+if (!is.null(schema)) show_table(schema)
+```
+
+# データを取り出す（extract）
+
+同じ SQL を、`?` に設定の値を渡して流し、結果のすべての行を R の data.frame に読みます。一度に読む行数は設定の「まとめて読むときの 1 回の行数」で、読み終えた分を最後に 1 つにまとめます。取り出したデータは、CSV などのファイルを経由せず、メモリの中だけで扱います。
+
+- **PASS になる条件**：止まらずに読めること（補足に `rows=<行数>` が入ります）
+- ここでは、取り出した値そのものは表に出しません。本物のデータでは、個人の情報を含みうるためです。下の表は、行数・列数・列の名前だけです
+
+```{r}
+#| label: extract
+data <- odbc_notebook_step(flow, "extract", function() {
+  result <- odbc_stage_extract(sql, params, cfg$extract$batch_size)
+  data <- result$value
+  flow$ledger <- c(flow$ledger, list(
+    n_rows = nrow(data), n_columns = ncol(data), columns = paste(names(data), collapse = ","),
+    database = settings$database, data_version = Sys.getenv("LAB_DATA_VERSION", unset = "")
+  ))
+  result
+})
+if (!is.null(data)) {
+  show_table(stats::setNames(
+    data.frame(c("行数", "列数", "列の名前"),
+               c(nrow(data), ncol(data), paste(names(data), collapse = ", "))),
+    c("項目", "値")
+  ))
+}
+```
+
+自作データ（3 行）で、条件が `0` なら、行数は 3、列は `fixture_id`・`category`・`score` の 3 つです。
+
+# 取り出したデータを確かめる（validation）
+
+読んだ表を、約束事の検証の条件（`../contract/fixture-validation.json`）で調べます。検査ごとに、条件に合わなかった値の数（違反の数）を数えます。値そのものは結果に入れません。
+
+表の列は、`check`（検査）・`column`（列。表全体の検査では空）・`status`（PASS か FAIL）・`violations`（違反の数）です。検査の意味は次のとおりです。
+
+| 検査 | 確かめること | 違反の数え方 |
+|---|---|---|
+| `columns` | 列の名前と順が、条件と同じ | 違えば 1 |
+| `min_rows`・`max_rows` | 行数が、条件の範囲に入る | 外れれば 1 |
+| `type` | 列の値が、条件の種類（整数・数値・文字など）に合う | 合わない値の数（欠損は数えない） |
+| `required` | 欠損（NULL）が無い | 欠損の数 |
+| `unique` | 同じ値が 2 度出ない | 重なった値の数（欠損は除く） |
+| `min`・`max` | 値が、条件の下限・上限の中にある | 外れた値の数 |
+
+- **PASS になる条件**：すべての検査の違反が 0
+- FAIL のときは、`notebook-checks.csv` の補足に、通らなかった検査が `列:検査` の形で、カンマでつないで入ります（例：`score:max`）
+
+```{r}
+#| label: validation
+validation <- odbc_notebook_step(flow, "validation", function() {
+  result <- odbc_stage_validation(data, cfg$extract$validation)
+  table <- result$value$table
+  odbc_notebook_table(flow, "validation-checks.csv", table)
+  flow$ledger <- c(flow$ledger, list(validation_ok = result$value$validation$ok,
+                                     validation_failures = sum(table$status == "FAIL"),
+                                     validation_failed_checks = result$detail))
+  result
+})
+if (!is.null(validation)) show_table(validation$table)
+```
+
+# 集計する（summary）
+
+取り出した表から、category ごとの件数（`row_count`）と score の合計（`total_score`）を出し、約束事の期待値（`../contract/fixture-summary.json`）と比べます。並びは category の文字コードの順で、言語やロケールによらず同じになります。
+
+下の表は、出した集計（`row_count`・`total_score`）と期待値（`row_count_expected`・`total_score_expected`）を、category ごとに横に並べたものです。
+
+- **PASS になる条件**：集計が期待値と、すべての値で同じ
+- 違うときは FAIL になり、補足に「期待値と違う」と入ります。集計の結果は、違っても `summary.csv` に書きます（期待値どおりなら、`../contract/tests/fixture-summary.csv` と同じバイトになります）
+- 期待値は、条件が `0` のときの自作データに合わせてあります。条件や SQL を変えたら、期待値も合わせて変えてください
+
+```{r}
+#| label: summary
+totals <- odbc_notebook_step(flow, "summary", function() {
+  odbc_stage_summary(data, function(table) odbc_notebook_table(flow, "summary.csv", table))
+})
+if (!is.null(totals)) {
+  show_table(merge(totals, fixture_expected(), by = "category", all = TRUE,
+                   suffixes = c("", "_expected")))
+}
+```
+
+# 分けて読みながら集計する（chunk）
+
+大きなデータでは、すべての行をメモリにためられないことがあります。そこで、同じ SQL を「分けて読むときの 1 回の行数」（自作データでは 2 行）ずつ読み、読んだ分をその場で集計してから捨てます。持ち続けるのは、行数・score の欠損の数・score の最小と最大だけです。
+
+表の列は、`n_rows`（読んだ行数）・`missing_score`（score が欠損だった行の数）・`min_score`・`max_score`（score の最小と最大。score が 1 つも無ければ空）です。
+
+- **PASS になる条件**：分けて読んだ行数が、`extract` でまとめて読んだ行数と同じ
+- 列が `fixture_id`・`category`・`score` でなければ止まり、FAIL になります
+
+```{r}
+#| label: chunk
+chunk <- odbc_notebook_step(flow, "chunk", function() {
+  result <- odbc_stage_chunk(sql, params, cfg$chunk$batch_size, nrow(data))
+  table <- result$value$table
+  odbc_notebook_table(flow, "chunk-summary.csv", table)
+  flow$ledger <- c(flow$ledger, list(chunk_rows = table$n_rows,
+                                     missing_score = table$missing_score))
+  result
+})
+if (!is.null(chunk)) show_table(chunk$table)
+```
+
+# 結果をまとめる
+
+段ごとの判定と補足を `notebook-checks.csv` に書き、結果の一覧（`outputs/tables/lab-results.csv`）に 1 行足してから、記録を閉じます。
+
+下の表の列は、`check`（段）・`status`（PASS・FAIL・SKIP）・`detail`（補足）です。補足には、通ったときは `rows=<行数>`・`columns=<列数>` のような数を、通らなかったときは、通らなかった検査（`列:検査`）・「期待値と違う」・止まった理由の分類を書きます。前の段で止まって走らなかった段は SKIP で、補足に止まった段の名前と「で停止」が入ります。
+
+結果の一覧の行は、`kind` が `notebook:odbc-flow`、`result` が全体の判定（1 つでも FAIL なら FAIL）、`failed` が実際に走って FAIL になった段の名前、`file` がこの `notebook-checks.csv` の場所です。過去の確認（`verify`）や検査の行と、同じ表で見比べられます。
+
+```{r}
+#| label: finish
+checks <- odbc_check_row(names(flow$checks), unname(flow$checks),
+                         unname(flow$details[names(flow$checks)]))
+written <- c(flow$artifacts, file.path("outputs", "tables", state$run_id, "notebook-checks.csv"))
+result <- tryCatch(odbc_notebook_result(state, "odbc-flow", flow), error = function(e) {
+  repro_fail(state, e)
+  stop(e)
+})
+state <- result$state
+if (nzchar(result$reason)) {
+  repro_fail(state, result$reason)
+  stop(result$reason, call. = FALSE)
+}
+repro_finish(state)
+show_table(checks)
+```
+
+この実行で書いたファイルは、次のとおりです。どれも記録（`outputs/repro/<実行 ID>/<実行 ID>_run.json`）の成果物に、SHA-256 とともに載っています。
+
+```{r}
+#| label: files
+show_table(stats::setNames(
+  data.frame(written, vapply(written, odbc_file_sha256, character(1), USE.NAMES = FALSE)),
+  c("ファイル", "SHA-256")
+))
+```

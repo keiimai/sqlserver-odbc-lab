@@ -1,0 +1,151 @@
+---
+title: "利用者の SQL を検査する（Python）"
+jupyter: python3
+---
+
+このレポートは、使い捨ての SQL Server で登録用 SQL の成否を確認し、Python の解析環境から ODBC で切り出し用 SQL を実行した記録です。切り出し用ファイルごとの成否と取得行数を記録します。
+
+::: {.callout-note}
+## このレポートの読み方
+
+- 各節で、何を確かめるかと PASS になる条件を説明します。
+- **PASS** は実行できたこと、**FAIL** はエラーが出たことです。登録が失敗した場合、切り出しは **SKIP** と記録します。
+- FAIL があれば描画を止め、判定表を `outputs/repro/<実行 ID>/partial/` に残します。
+- コードは「コードを表示」を押すと開きます。実行 ID は題名の下にあります。
+:::
+
+| 段 | すること | PASS になる条件 | 結果を書くファイル |
+|---|---|---|---|
+| `register` | 登録用 SQL の実行結果を確認する | `sqlcmd` が正常に終了する | `notebook-checks.csv` |
+| `extract` | 切り出し用 SQL をファイル名順に ODBC で実行する | すべてのファイルの結果を読み取れる | `extract-checks.csv` |
+
+# 準備
+
+登録用 SQL と切り出し用 SQL を、この実行の入力として記録します。
+
+```{python}
+#| label: setup
+import os
+
+import repro
+from IPython.display import Markdown, display
+from odbc_stages import odbc_stage_extract
+from odbc_verify import (
+    odbc_notebook_flow,
+    odbc_notebook_result,
+    odbc_notebook_step,
+    odbc_notebook_table,
+    odbc_stage_error,
+)
+
+root = repro.find_root()
+status = os.environ.get("LAB_USER_SQL_STATUS")
+input_dir = os.environ.get("LAB_USER_SQL_INPUTS")
+if status not in ("PASS", "FAIL") or not input_dir:
+    raise RuntimeError("ラボのルートで ./lab sql-check python を実行してください。")
+
+
+# --- フォルダ内の SQL をファイル名順に読む（README.md）---
+def sql_files(folder):
+    return sorted(file for file in (root / input_dir / folder).iterdir()
+                  if file.is_file() and file.suffix.lower() == ".sql")
+
+
+register_files = sql_files("register")
+extract_files = sql_files("extract")
+cfg = {
+    "seed": 42,
+    "experiment_name": "user_sql_check",
+    "data": {"mode": "synthetic"},
+    "repro": {"enabled": True},
+}
+repro.set_seed(cfg["seed"])
+
+
+# --- 判定表を Markdown で表示する（README.md「結果の確認」）---
+def show_table(columns, rows):
+    # --- 1 行分の値を Markdown の表の欄にする（../README.md「結果の確認」）---
+    def line(values):
+        cells = ("" if value is None else str(value).replace("|", "\\|") for value in values)
+        return "| " + " | ".join(cells) + " |"
+
+    lines = [line(columns), line(["---"] * len(columns))]
+    lines.extend(line(row) for row in rows)
+    display(Markdown("\n".join(lines)))
+```
+
+```{python}
+#| label: begin
+state = repro.run(cfg, inputs=[*register_files, *extract_files, "notebooks/user-sql-check.qmd"])
+flow = odbc_notebook_flow(state, ["register", "extract"])
+```
+
+# 登録用 SQL の結果を確かめる（register）
+
+使い捨ての SQL Server で `sqlcmd` が登録用 SQL をファイル名順に実行します。この段は、`sqlcmd` が正常に終了すれば PASS です。
+
+```{python}
+#| label: register
+odbc_notebook_step(flow, "register", lambda: {
+    "status": status,
+    "detail": (
+        "登録用 SQL の実行に失敗しました。" if status == "FAIL" else f"files={len(register_files)}"
+    ),
+})
+```
+
+# データを取り出す（extract）
+
+切り出し用 SQL は、結果を返す SELECT 1文か確かめてから、抽出専用ユーザーで ODBC を通して実行します。結果を読み取れれば PASS とし、0行の場合もその行数を記録します。エラーが出たファイルがあっても、残りのファイルを確認します。
+
+```{python}
+#| label: extract
+columns = ["file", "status", "rows", "detail"]
+
+
+# --- 切り出し用 SQL 1本の成否と取得行数を記録する（README.md）---
+def check_extract(file):
+    rejected = file.parent.parent / "rejected" / file.name
+    if rejected.is_file():
+        return file.name, "FAIL", None, rejected.read_text(encoding="utf-8").strip()
+    try:
+        sql = file.read_text(encoding="utf-8-sig")
+        result = odbc_stage_extract(sql, params=[], batch_size=1000)
+        return file.name, result["status"], len(result["value"][1]), ""
+    except Exception as exc:
+        return file.name, "FAIL", None, odbc_stage_error("extract", str(exc))
+
+
+# --- 切り出し用 SQL を順に実行し、ファイルごとの判定を残す（README.md）---
+def record_extraction():
+    table = [check_extract(file) for file in extract_files]
+    odbc_notebook_table(flow, "extract-checks.csv", columns, table)
+    failed = sum(row[1] == "FAIL" for row in table)
+    return {
+        "status": "FAIL" if failed else "PASS",
+        "detail": f"files={len(table)}, failed={failed}",
+        "value": table,
+    }
+
+
+extraction = odbc_notebook_step(flow, "extract", record_extraction)
+if extraction is not None:
+    show_table(columns, extraction)
+```
+
+# 結果をまとめる
+
+段ごとの判定を `notebook-checks.csv` に書き、結果の一覧に `notebook:user-sql-check` として1行追加します。
+
+```{python}
+#| label: finish
+reason = odbc_notebook_result(state, "user-sql-check", flow)
+if reason:
+    repro.fail(state, reason)
+    raise RuntimeError(reason)
+repro.finish(state)
+show_table(
+    ["check", "status", "detail"],
+    [(stage, value, flow.details[stage]) for stage, value in flow.checks.items()],
+)
+```

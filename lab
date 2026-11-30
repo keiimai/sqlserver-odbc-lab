@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# --- Mac から検査・実行のコンテナを起こして操作を渡す（README.md「使い方」）---
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# --- 検査・実行のコンテナのイメージに入るファイル（runner/Dockerfile の COPY の元。両方のテストが突き合わせる）---
+runner_inputs=(Dockerfile lab-runner-entrypoint.sh)
+
+# --- イメージのタグを、組み込みファイルの SHA-256 の先頭 12 字にする（README.md「検査・実行のコンテナ」）---
+runner_tag() {
+  (cd "$root/runner" && cat "${runner_inputs[@]}") | if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum
+  else
+    shasum -a 256
+  fi | cut -c1-12
+}
+runner_repo=sqlserver-odbc-lab-runner
+runner_image="${runner_repo}:$(runner_tag)"
+compose=(env "LAB_RUNNER_TAG=${runner_image#*:}" docker compose -f "$root/runner/compose.runner.yaml")
+
+# --- コマンドの使い方を表示する（README.md「使い方」）---
+usage() {
+  echo "Usage: ./lab {r|python} <操作> [--keep] | ./lab sql-check {r|python} | ./lab sqlcmd [r|python] | ./lab {up|down|reset|shell|status}" >&2
+  exit 2
+}
+
+# --- tools/lab.R・tools/lab.py が受ける操作（LAB_ACTIONS と同じ並び。両方のテスト test-lab.R・test_lab.py が突き合わせる）---
+actions=(db-start db-load-fixture db-stop start stop check diagnose readonly-check types-check test verify notebook)
+
+# --- コンテナを起こす前に操作名と --keep の指定を確かめる（README.md「使い方」）---
+check_action() {
+  local action="$1" known="" name
+  shift
+  for name in "${actions[@]}"; do
+    [ "$name" = "$action" ] && known=1
+  done
+  if [ -z "$known" ]; then
+    echo "知らない操作です: ${action}（使える操作: ${actions[*]}）" >&2
+    usage
+  fi
+  case "$#:$action:${1-}" in
+    0:*) ;;
+    1:verify:--keep | 1:notebook:--keep) ;;
+    *)
+      echo "--keep は verify と notebook だけに使えます（ほかの引数は受けません）。" >&2
+      usage
+      ;;
+  esac
+}
+
+# --- 必要なイメージを用意し、コンテナ内の Docker が応答するまで待つ（README.md「検査・実行のコンテナ」）---
+up() {
+  local old
+  if ! docker image inspect "$runner_image" >/dev/null 2>&1; then
+    echo "[lab] 検査・実行のコンテナのイメージを作ります（${runner_image}）。" >&2
+    "${compose[@]}" build runner >&2
+  fi
+  "${compose[@]}" up -d --wait --wait-timeout 180 >&2
+  for old in $(docker images --format '{{.Repository}}:{{.Tag}}' "$runner_repo"); do
+    [ "$old" = "$runner_image" ] || docker image rm "$old" >/dev/null 2>&1 || true
+  done
+}
+
+# --- 現行のイメージでコンテナが動いていることを確かめる（README.md「検査・実行のコンテナ」）---
+ensure_up() {
+  local id
+  id="$("${compose[@]}" ps --status running -q runner 2>/dev/null)"
+  if [ -z "$id" ] || [ "$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)" != "$runner_image" ]; then
+    echo "[lab] 検査・実行のコンテナを起こします。" >&2
+    up
+  fi
+}
+
+env_args=()
+# --- LAB_* を名前で渡し、ラボ内の絶対パスをコンテナ内のパスに直す（README.md「検査・実行のコンテナ」）---
+collect_env() {
+  local name value
+  while IFS= read -r name; do
+    value="${!name}"
+    case "$value" in
+      "$root"/*) env_args+=(-e "$name=/lab/${value#"$root"/}") ;;
+      /*)
+        echo "${name}（${value}）は、ラボの根（${root}）の下に置いてください（検査・実行のコンテナから見えません）。" >&2
+        exit 1
+        ;;
+      *) env_args+=(-e "$name") ;;
+    esac
+  done < <(compgen -e | grep '^LAB_' | grep -Ev '^(LAB_PUBLISH_ADDRESS|LAB_LOCAL_CLIENT|LAB_RUN_ID|LAB_OPERATION_DIR|LAB_OPERATION_TABLES)$' || true)
+}
+
+[ "$#" -ge 1 ] || usage
+command="$1"
+shift
+case "$command" in
+  up) [ "$#" -eq 0 ] || usage; up ;;
+  down) [ "$#" -eq 0 ] || usage; "${compose[@]}" down ;;
+  reset) [ "$#" -eq 0 ] || usage; "${compose[@]}" down -v ;;
+  status)
+    [ "$#" -eq 0 ] || usage
+    "${compose[@]}" ps
+    if [ -n "$("${compose[@]}" ps --status running -q runner 2>/dev/null)" ]; then
+      "${compose[@]}" exec -T runner sh -c 'echo "--- 中のコンテナ"; docker ps -a; echo "--- 中のイメージ"; docker images'
+    fi
+    ;;
+  shell) [ "$#" -eq 0 ] || usage; ensure_up; "${compose[@]}" exec runner bash ;;
+  sql-check | sqlcmd)
+    if [ "$command" = sql-check ]; then
+      [ "$#" -eq 1 ] || usage
+      scope="$1"
+      mode="$scope"
+    else
+      [ "$#" -le 1 ] || usage
+      scope="${1-r}"
+      mode=sqlcmd
+    fi
+    case "$scope" in r | python) ;; *) usage ;; esac
+    collect_env
+    ensure_up
+    exec "${compose[@]}" exec -T ${env_args[@]+"${env_args[@]}"} runner \
+      Rscript runner/run-operation.R "$scope" "$command" bash sqlserver/check-user-sql.sh "$mode"
+    ;;
+  r | python)
+    [ "$#" -ge 1 ] || usage
+    check_action "$@"
+    collect_env
+    env_args+=(-e LAB_LOCAL_CLIENT=1)
+    ensure_up
+    if [ "$command" = r ]; then
+      tool=(Rscript tools/lab.R)
+    else
+      tool=(python3 tools/lab.py)
+    fi
+    # --- 同じ SQL Server を使う R と Python の起動を順に行う（README.md「使い方」）---
+    if [ "$1" = start ]; then
+      tool=(sh -c 'mkdir -p /lab/_tmp && exec flock /lab/_tmp/browser-start.lock "$@"' sh "${tool[@]}")
+    fi
+    exec "${compose[@]}" exec -T -w "/lab/sqlserver_odbc_lab_$command" ${env_args[@]+"${env_args[@]}"} runner \
+      Rscript /lab/runner/run-operation.R "$command" "$1" "${tool[@]}" "$@"
+    ;;
+  *) usage ;;
+esac
